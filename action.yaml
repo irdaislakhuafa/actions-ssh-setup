@@ -1,9 +1,14 @@
 name: Setup SSH Config
-description: Setup SSH config and key with painless
+description: Setup SSH config and key/password with painless
 inputs:
   ssh_key_base64:
     description: "Base64 encoded SSH private key"
-    required: true
+    required: false
+    default: ""
+  ssh_password_base64:
+    description: "Base64 encoded SSH password"
+    required: false
+    default: ""
   ssh_user:
     description: "SSH username"
     required: true
@@ -27,19 +32,47 @@ runs:
   steps:
     - shell: "bash"
       run: |
-       # make ssh dir
-       mkdir -p ~/.ssh/;
+        mkdir -p ~/.ssh/
 
-       # decode ssh key and change permission
-       echo ${{ inputs.ssh_key_base64 }} | base64 -d > ~/.ssh/${{ inputs.ssh_identity_file_name }};
-       chmod 600 ~/.ssh/${{ inputs.ssh_identity_file_name }};
+        if [ -z "${{ inputs.ssh_key_base64 }}" ] && [ -z "${{ inputs.ssh_password_base64 }}" ]; then
+          echo "Error: provide either ssh_key_base64 or ssh_password_base64" >&2
+          exit 1
+        fi
+        if [ -n "${{ inputs.ssh_key_base64 }}" ] && [ -n "${{ inputs.ssh_password_base64 }}" ]; then
+          echo "Error: provide only one of ssh_key_base64 or ssh_password_base64" >&2
+          exit 1
+        fi
 
-       # setup ssh config
-       echo "Host ${{ inputs.ssh_alias }}" > ~/.ssh/config
-       echo "  HostName ${{ inputs.ssh_host }}" >> ~/.ssh/config
-       echo "  Port ${{ inputs.ssh_port }}" >> ~/.ssh/config 
-       echo "  User ${{ inputs.ssh_user }}" >> ~/.ssh/config 
-       echo "  IdentityFile ~/.ssh/${{ inputs.ssh_identity_file_name }}" >> ~/.ssh/config 
-       echo "  StrictHostKeyChecking no" >> ~/.ssh/config
-       echo "  IdentitiesOnly yes" >> ~/.ssh/config
-     
+        {
+          echo "Host ${{ inputs.ssh_alias }}"
+          echo "  HostName ${{ inputs.ssh_host }}"
+          echo "  Port ${{ inputs.ssh_port }}"
+          echo "  User ${{ inputs.ssh_user }}"
+          echo "  StrictHostKeyChecking no"
+        } > ~/.ssh/config
+
+        if [ -n "${{ inputs.ssh_key_base64 }}" ]; then
+          echo "${{ inputs.ssh_key_base64 }}" | base64 -d > ~/.ssh/${{ inputs.ssh_identity_file_name }}
+          chmod 600 ~/.ssh/${{ inputs.ssh_identity_file_name }}
+          {
+            echo "  IdentityFile ~/.ssh/${{ inputs.ssh_identity_file_name }}"
+            echo "  IdentitiesOnly yes"
+          } >> ~/.ssh/config
+        fi
+
+        if [ -n "${{ inputs.ssh_password_base64 }}" ]; then
+          echo "${{ inputs.ssh_password_base64 }}" | base64 -d > ~/.ssh/${{ inputs.ssh_alias }}.password
+          chmod 600 ~/.ssh/${{ inputs.ssh_alias }}.password
+
+          ASKPASS=~/.ssh/${{ inputs.ssh_alias }}.askpass.sh
+          printf '#!/usr/bin/env bash\ncat ~/.ssh/%s.password\n' "${{ inputs.ssh_alias }}" > "$ASKPASS"
+          chmod 700 "$ASKPASS"
+
+          {
+            echo "  PubkeyAuthentication no"
+            echo "  PreferredAuthentications password,keyboard-interactive"
+          } >> ~/.ssh/config
+
+          echo "SSH_ASKPASS=$ASKPASS" >> "$GITHUB_ENV"
+          echo "SSH_ASKPASS_REQUIRE=force" >> "$GITHUB_ENV"
+        fi
